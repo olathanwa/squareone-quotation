@@ -328,7 +328,7 @@ ${stamp ? `<div style="margin-top:28px;text-align:right"><img src="${stamp}" sty
 };
 
 // ใบวางบิล/วางบิลรายงวด (ขอเก็บเงินก่อนชำระ) — พิมพ์ได้ กระดาษขาว
-const buildBillHTML = ({ company, customer, customerAddress, project, quotationNo, billNo, itemName, amount, amountWords, dateStr, bankInfo, showQR, lang, whtMode, stamp, signerName, signerTitle }) => {
+const buildBillHTML = ({ company, customer, customerAddress, project, quotationNo, billNo, itemName, amount, amountWords, dateStr, bankInfo, showQR, lang, whtMode, stamp, signerName, signerTitle, hideBtn }) => {
   const en = lang === 'en';
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>]/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[m]));
   const n2 = (n) => (Number(n) || 0).toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
@@ -366,7 +366,7 @@ th,td,.info td{padding:4px 8px}
 table,.info,.head{page-break-inside:avoid}
 }
 </style></head>
-<body><button class="btn" onclick="window.print()">${L.print}</button>
+<body>${hideBtn ? '' : `<button class="btn" onclick="window.print()">${L.print}</button>`}
 <div class="head"><img src="${COMPANY_LOGO}" alt="logo" style="height:58px;width:auto;display:block;margin:0 auto 6px"/><h1>${esc(company.name || 'SquareOne')}</h1><div class="muted">${esc(company.address || '')}</div><div class="muted">${company.phone ? 'โทร: ' + esc(company.phone) : ''}${company.taxId ? '　เลขภาษี ' + esc(company.taxId) : ''}</div></div>
 <h2>${L.subtitle}</h2>
 <table class="info"><tbody>
@@ -420,7 +420,10 @@ export default function QuotationSystem() {
   const [txnSort, setTxnSort] = useState('dateDesc'); // dateDesc | dateAsc | amountDesc
   const [paymentQ, setPaymentQ] = useState(null); // โครงการที่กำลังจัดการรับเงินรายงวด
   const [billChoiceQ, setBillChoiceQ] = useState(null);
-  const [billMonthIdx, setBillMonthIdx] = useState(null); // งวด/เดือนที่เลือกในป็อปอัปออกใบวางบิล (null = ใช้งวดถัดไปที่ยังไม่จ่าย)
+  const [billMonthIdx, setBillMonthIdx] = useState(null);
+  const [billReview, setBillReview] = useState(null); // หน้าพรีวิวใบวางบิล { q, idx } (idx=null = ยอดรวม)
+  const [billReviewLang, setBillReviewLang] = useState('th');
+  const billReviewRef = useRef(null); // งวด/เดือนที่เลือกในป็อปอัปออกใบวางบิล (null = ใช้งวดถัดไปที่ยังไม่จ่าย)
   const [billingQid, setBillingQid] = useState(null); // โครงการที่ปรึกษาที่เลือกอยู่ในหน้าใบวางบิล
   const [docs, setDocs] = useState([]); // ทะเบียนเอกสารที่ออกแล้ว (ใบวางบิล/ใบเสร็จ)
   const [docFilter, setDocFilter] = useState('all'); // all | bill | receipt
@@ -441,7 +444,7 @@ export default function QuotationSystem() {
   const [shareLoaded, setShareLoaded] = useState(false);
   const [shareNotFound, setShareNotFound] = useState(false);
   // ===== โหมดแชร์ใบวางบิลให้ลูกค้า (?bill=<id>&inst=<idx|total>) =====
-  const billParams = (() => { try { const p = new URLSearchParams(window.location.search); return { id: p.get('bill'), inst: p.get('inst') }; } catch { return { id: null, inst: null }; } })();
+  const billParams = (() => { try { const p = new URLSearchParams(window.location.search); return { id: p.get('bill'), inst: p.get('inst'), lang: p.get('lang') === 'en' ? 'en' : 'th' }; } catch { return { id: null, inst: null, lang: 'th' }; } })();
   const billShareId = billParams.id;
   const billShareMode = !!billShareId;
   const [billShareHtml, setBillShareHtml] = useState('');
@@ -647,12 +650,12 @@ export default function QuotationSystem() {
         const raw = billParams.inst;
         if (raw == null || raw === 'total') {
           if ((Number(q.total) || 0) <= 0) { setBillShareState('notfound'); return; }
-          setBillShareHtml(billHtmlTotal(q));
+          setBillShareHtml(billHtmlTotal(q, billParams.lang));
         } else {
           const idx = parseInt(raw, 10);
           const inst = (q.installments || [])[idx];
           if (!inst) { setBillShareState('notfound'); return; }
-          setBillShareHtml(billHtmlInstallment(q, inst, idx));
+          setBillShareHtml(billHtmlInstallment(q, inst, idx, billParams.lang));
         }
         setBillShareState('ready');
       } catch (e) { console.error(e); setBillShareState('notfound'); }
@@ -1508,7 +1511,8 @@ export default function QuotationSystem() {
       cur = await saveQuotationPatch(q, { bills });
       await recordDoc('bill', cur, { no, date, installment: inst.name, idx, amount: Number(inst.amount) || 0 });
     }
-    printBillForInstallment(cur, inst, idx);
+    setBillReviewLang(lang);
+    setBillReview({ q: cur, idx });
   };
 
   // ออกเลขใบวางบิลยอดรวม (ครั้งแรกเท่านั้น) แล้วคืนใบเสนอราคาที่อัปเดตแล้ว
@@ -1654,7 +1658,7 @@ export default function QuotationSystem() {
   };
 
   // ลิงก์ใบเสร็จสำหรับส่งลูกค้า (?receipt=<id> หรือ &inst=<idx>)
-  const billUrl = (q, instIdx) => { const sl = linkSlug(q); return `${window.location.origin}${window.location.pathname}?bill=${q.id}&inst=${instIdx == null ? 'total' : instIdx}${sl ? `&n=${sl}` : ''}`; };
+  const billUrl = (q, instIdx, lng) => { const sl = linkSlug(q); return `${window.location.origin}${window.location.pathname}?bill=${q.id}&inst=${instIdx == null ? 'total' : instIdx}${lng === 'en' ? '&lang=en' : ''}${sl ? `&n=${sl}` : ''}`; };
   const receiptUrl = (q, instIdx) => { const s = linkSlug(q); return `${window.location.origin}${window.location.pathname}?receipt=${q.id}${instIdx != null ? `&inst=${instIdx}` : ''}${s ? `&n=${s}` : ''}`; };
 
   // เปิดหน้า review ใบเสร็จ + สร้าง HTML ตามภาษาที่เลือก
@@ -1673,6 +1677,29 @@ export default function QuotationSystem() {
     if (!inst || !txn) return '';
     return receiptHtmlInstallment(q, inst, txn, rv.idx, lng, true);
   };
+  const BillReviewOverlay = () => {
+    if (!billReview) return null;
+    const rv = billReview;
+    const q = quotations.find((x) => x.id === rv.q.id) || rv.q;
+    const inst = rv.idx == null ? null : (q.installments || [])[rv.idx];
+    if (rv.idx != null && !inst) return null;
+    const html = rv.idx == null ? billHtmlTotal(q, billReviewLang, true) : billHtmlInstallment(q, inst, rv.idx, billReviewLang, true);
+    const title = rv.idx == null ? bi('ใบวางบิลยอดรวม', 'Invoice (grand total)') : `${bi('ใบวางบิล', 'Invoice')} ${rv.idx + 1}`;
+    const docNo = rv.idx == null ? (q.bills || {}).__total__?.no : (q.bills || {})[(inst?.name || '').trim()]?.no;
+    return (
+      <div className="fixed inset-0 z-[55] bg-stone-200 flex flex-col" style={{ fontFamily: "'IBM Plex Sans Thai', 'Sarabun', system-ui, sans-serif" }}>
+        <div className="bg-white border-b border-stone-300 shadow-sm px-3 py-2 flex items-center gap-2 flex-wrap">
+          <button onClick={() => setBillReview(null)} className="flex items-center gap-1 px-3 py-2 text-stone-700 hover:bg-stone-100 rounded-lg text-sm"><ArrowLeft size={18} /> {bi('ปิด', 'Close')}</button>
+          <span className="font-semibold text-stone-700 truncate flex-1 min-w-0 text-sm">{title}{docNo ? ` · ${docNo}` : ''}</span>
+          <button onClick={() => setBillReviewLang((l) => (l === 'th' ? 'en' : 'th'))} className="flex items-center gap-1 px-3 py-2 bg-stone-200 hover:bg-stone-300 text-stone-800 rounded-lg text-sm">🌐 {billReviewLang === 'th' ? 'English' : 'ไทย'}</button>
+          <button onClick={() => { setLinkCopied(false); setReceiptLink({ kind: 'bill', url: billUrl(q, rv.idx, billReviewLang), title: `${title}${docNo ? ' · ' + docNo : ''}` }); }} className="flex items-center gap-1 px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm"><Share2 size={16} /> {bi('สร้างลิงก์', 'Share link')}</button>
+          <button onClick={() => { try { billReviewRef.current?.contentWindow?.focus(); billReviewRef.current?.contentWindow?.print(); } catch { /* ignore */ } }} className="flex items-center gap-1 px-3 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-sm"><Download size={16} /> {bi('บันทึก PDF', 'Save PDF')}</button>
+        </div>
+        <iframe ref={billReviewRef} title="bill-review" srcDoc={html} className="flex-1 w-full border-0 bg-white" />
+      </div>
+    );
+  };
+
   const ReceiptReviewOverlay = () => {
     if (!receiptReview) return null;
     const rv = receiptReview;
@@ -1693,22 +1720,21 @@ export default function QuotationSystem() {
   };
 
   // ออกใบวางบิลของงวด (ขอเก็บเงินก่อนชำระ)
-  const billHtmlInstallment = (q, inst, idx) => {
+  const billHtmlInstallment = (q, inst, idx, lng = lang, hideBtn = false) => {
     const amt = Number(inst.amount) || 0;
     const rec = (q.bills || {})[(inst?.name || '').trim()];
     return buildBillHTML({
       company: { name: q.companyName || settings.companyName, address: q.companyAddress || settings.companyAddress, phone: q.companyPhone || settings.companyPhone, taxId: q.companyTaxId || settings.companyTaxId },
       customer: q.customerName, customerAddress: q.address, project: q.project, quotationNo: q.quotationNo,
       billNo: (q.bills || {})[(inst?.name || '').trim()]?.no || `${q.quotationNo || 'INV'}-B${idx + 1}`,
-      itemName: instItemName(q, inst), amount: amt, amountWords: numberToThaiWords(amt),
-      dateStr: formatDate(rec?.date || new Date().toISOString().slice(0, 10)), bankInfo: q.bankInfo, showQR: q.showQR !== false, lang, whtMode: q.whtMode || (q.withholdingTax ? 'deduct' : 'none'), stamp: settings.stampImage,
-      signerName: settings.signerName ?? DEFAULT_SETTINGS.signerName, signerTitle: settings.signerTitle ?? DEFAULT_SETTINGS.signerTitle,
+      itemName: instItemName(q, inst), amount: amt, amountWords: words(amt, lng),
+      dateStr: formatDate(rec?.date || new Date().toISOString().slice(0, 10)), bankInfo: q.bankInfo, showQR: q.showQR !== false, lang: lng, whtMode: q.whtMode || (q.withholdingTax ? 'deduct' : 'none'), stamp: settings.stampImage,
+      signerName: settings.signerName ?? DEFAULT_SETTINGS.signerName, signerTitle: settings.signerTitle ?? DEFAULT_SETTINGS.signerTitle, hideBtn,
     });
   };
-  const printBillForInstallment = (q, inst, idx) => openOrDownload(billHtmlInstallment(q, inst, idx), `ใบวางบิล_${q.quotationNo || 'INV'}.html`);
 
   // ใบวางบิลยอดรวม: วางบิลทั้งยอดของใบเสนอราคาในใบเดียว (เลขที่บิลลงท้าย -BT)
-  const billHtmlTotal = (q) => {
+  const billHtmlTotal = (q, lng = lang, hideBtn = false) => {
     const amt = Number(q.total) || 0;
     const rec = (q.bills || {}).__total__;
     return buildBillHTML({
@@ -1716,15 +1742,16 @@ export default function QuotationSystem() {
       customer: q.customerName, customerAddress: q.address, project: q.project, quotationNo: q.quotationNo,
       billNo: (q.bills || {}).__total__?.no || `${q.quotationNo || 'INV'}-BT`,
       itemName: bi(`ค่าบริการตามใบเสนอราคาเลขที่ ${q.quotationNo || '-'} (ยอดรวมทั้งสิ้น)`, `Services per quotation ${q.quotationNo || '-'} (grand total)`),
-      amount: amt, amountWords: numberToThaiWords(amt),
-      dateStr: formatDate(rec?.date || new Date().toISOString().slice(0, 10)), bankInfo: q.bankInfo, showQR: q.showQR !== false, lang, whtMode: q.whtMode || (q.withholdingTax ? 'deduct' : 'none'), stamp: settings.stampImage,
-      signerName: settings.signerName ?? DEFAULT_SETTINGS.signerName, signerTitle: settings.signerTitle ?? DEFAULT_SETTINGS.signerTitle,
+      amount: amt, amountWords: words(amt, lng),
+      dateStr: formatDate(rec?.date || new Date().toISOString().slice(0, 10)), bankInfo: q.bankInfo, showQR: q.showQR !== false, lang: lng, whtMode: q.whtMode || (q.withholdingTax ? 'deduct' : 'none'), stamp: settings.stampImage,
+      signerName: settings.signerName ?? DEFAULT_SETTINGS.signerName, signerTitle: settings.signerTitle ?? DEFAULT_SETTINGS.signerTitle, hideBtn,
     });
   };
   const printTotalBill = async (qIn) => {
     if ((Number(qIn.total) || 0) <= 0) { alert(bi('ใบนี้ยังไม่มียอดรวม — ใส่รายการ/ราคาก่อน', 'This quotation has no total yet')); return; }
     const q = await issueTotalBillNo(qIn);
-    openOrDownload(billHtmlTotal(q), `ใบวางบิลยอดรวม_${q.quotationNo || 'INV'}.html`);
+    setBillReviewLang(lang);
+    setBillReview({ q, idx: null });
   };
 
   // ป็อปอัปเลือกชนิดใบวางบิล: งวดเดียว (งวดถัดไปที่ยังไม่จ่าย) หรือ ยอดรวม
@@ -2400,7 +2427,7 @@ export default function QuotationSystem() {
     return (
       <div className={`min-h-screen bg-stone-100 ${isDark ? 'sqdark' : ''}`} style={{ fontFamily: "'IBM Plex Sans Thai', 'Sarabun', system-ui, sans-serif" }}>
         <style>{`@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@300;400;500;600;700&family=Sarabun:wght@300;400;500;600;700;800&display=swap'); * { font-family: 'IBM Plex Sans Thai', 'Sarabun', system-ui, sans-serif; }` + DARK_CSS}</style>
-        <PaymentsModal /><TxnModal /><ShareLinkModal /><ReceiptReviewOverlay /><ReceiptLinkModal /><ApptModal />
+        <PaymentsModal /><TxnModal /><ShareLinkModal /><ReceiptReviewOverlay /><BillReviewOverlay /><ReceiptLinkModal /><ApptModal />
         <div className="bg-slate-900 text-stone-50 border-b-4 border-amber-500">
           <div className="max-w-4xl mx-auto px-4 sm:px-6 py-5 flex items-center gap-3">
             <button onClick={() => setView('list')} className="flex items-center gap-2 px-3 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-sm"><ArrowLeft size={18} /> {t('back')}</button>
@@ -3174,6 +3201,7 @@ export default function QuotationSystem() {
       <div className={`min-h-screen bg-stone-100 ${isDark ? 'sqdark' : ''}`} style={{ fontFamily: "'IBM Plex Sans Thai', 'Sarabun', system-ui, sans-serif" }}>
         <style>{`@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@300;400;500;600;700&family=Sarabun:wght@300;400;500;600;700;800&display=swap'); * { font-family: 'IBM Plex Sans Thai', 'Sarabun', system-ui, sans-serif; }` + DARK_CSS}</style>
         <ReceiptReviewOverlay />
+        <BillReviewOverlay />
         <ReceiptLinkModal />
         <div className="bg-slate-900 text-stone-50 border-b-4 border-violet-500">
           <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 flex items-center gap-3">
@@ -3269,6 +3297,7 @@ export default function QuotationSystem() {
         <style>{`@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@300;400;500;600;700&family=Sarabun:wght@300;400;500;600;700;800&display=swap'); * { font-family: 'IBM Plex Sans Thai', 'Sarabun', system-ui, sans-serif; }` + DARK_CSS}</style>
         <TxnModal />
         <ReceiptReviewOverlay />
+        <BillReviewOverlay />
         <ReceiptLinkModal />
 
         <div className="bg-slate-900 text-stone-50 border-b-4 border-violet-500">
@@ -3516,6 +3545,7 @@ export default function QuotationSystem() {
         <ReceiptLinkModal />
         <ShareLinkModal />
         <ReceiptReviewOverlay />
+        <BillReviewOverlay />
         <ReceiptLinkModal />
         <TxnModal />
         <style>{`
