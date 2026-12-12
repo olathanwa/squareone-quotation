@@ -537,7 +537,8 @@ export default function QuotationSystem() {
       { key: 'week', label: 'รายสัปดาห์', unit: 'สัปดาห์', price: '', detail: '' },
       { key: 'month', label: 'รายเดือน', unit: 'เดือน', price: '', detail: '' },
     ],
-    packagePick: 'month', // ตัวเลือกที่ใช้เป็นยอดในใบ (ตัวที่แนะนำลูกค้า)
+    packagePick: 'month', // (ของเดิม) ตัวเลือกที่แนะนำ — ยังอ่านไว้เพื่อความเข้ากันได้กับใบเก่า
+    packageShowTotal: true, // แสดงแถวยอดรวมในใบเสนอราคาแบบแพ็กเกจหรือไม่
     whtMode: 'none', // หัก ณ ที่จ่าย 3%: 'none' | 'deduct' (หักจากราคา) | 'included' (รวมในราคาแล้ว)
     // snapshot ข้อมูลบริษัทตอนสร้างใบ
     companyName: settings.companyName,
@@ -1200,44 +1201,66 @@ export default function QuotationSystem() {
   ];
   const PKG_EN = { visit: 'Per visit', week: 'Per week', month: 'Per month' };
   const PKG_UNIT_EN = { 'ครั้ง': 'visit', 'สัปดาห์': 'week', 'เดือน': 'month' };
-  const pkgList = (q) => (q?.packages?.length ? q.packages : DEFAULT_PACKAGES);
-  const pickedPkg = (q) => pkgList(q).find((x) => x.key === (q?.packagePick || 'month')) || pkgList(q)[0];
+  // ใบเก่าที่ยังใช้ packagePick (เลือกได้แบบเดียว) ให้ถือว่าแบบนั้นถูกเลือกไว้
+  const pkgList = (q) => {
+    const list = q?.packages?.length ? q.packages : DEFAULT_PACKAGES;
+    if (list.some((x) => x.selected !== undefined)) return list;
+    return list.map((x) => ({ ...x, selected: x.key === (q?.packagePick || 'month') }));
+  };
+  // แบบที่ "เสนอ" = กรอกราคาไว้ · แบบที่ "เลือก" = ติ๊กไว้และมีราคา (เลือกได้หลายแบบ)
+  const pkgOffered = (q) => pkgList(q).filter((pk) => Number(pk.price) > 0);
+  const pkgChosen = (q) => pkgOffered(q).filter((pk) => pk.selected);
 
-  // แก้ค่าแพ็กเกจแล้วอัปเดตรายการ/ยอดรวมของใบให้ตรงกับตัวเลือกที่แนะนำ
-  const syncPackageItem = (nextPackages, pick) => {
-    const picked = nextPackages.find((x) => x.key === pick) || nextPackages[0];
-    const price = Number(picked?.price) || 0;
-    const newItems = [...form.items];
-    if (newItems[0]) {
-      newItems[0] = {
-        ...newItems[0],
-        description: `แพ็กเกจบริการ — ${picked?.label || ''}`,
-        subDescription: picked?.detail || '',
-        unit: picked?.unit || 'งาน',
-        quantity: 1,
-        price,
-        autoCalculated: false,
-      };
-    }
-    const others = newItems.slice(1).reduce((sum, i) => sum + (Number(i.quantity) || 0) * (Number(i.price) || 0), 0);
-    setForm({ ...form, packages: nextPackages, packagePick: pick, items: newItems, installments: autoCalculateInstallments(price + others, 'package') });
+  // สร้างรายการในใบจากแบบที่เลือกไว้ (เลือกหลายแบบ = หลายบรรทัด)
+  const syncPackageItems = (nextPackages, showTotal = form.packageShowTotal !== false) => {
+    const chosen = nextPackages.filter((pk) => pk.selected && Number(pk.price) > 0);
+    const base = chosen.length ? chosen : nextPackages.filter((pk) => Number(pk.price) > 0);
+    // เก็บเฉพาะรายการที่ผู้ใช้เพิ่มเองต่อท้าย (ข้ามรายการตั้งต้นของประเภทงานเดิมที่ items[0])
+    const keep = (form.items || []).slice(1).filter((it) => !String(it.description || '').startsWith('แพ็กเกจบริการ'));
+    const pkgItems = base.map((pk) => ({
+      description: `แพ็กเกจบริการ — ${pk.label}`,
+      subDescription: pk.detail || '',
+      details: [],
+      quantity: 1,
+      unit: pk.unit,
+      price: Number(pk.price) || 0,
+      autoCalculated: false,
+    }));
+    const items = pkgItems.length ? [...pkgItems, ...keep] : (form.items || []);
+    const total = items.reduce((sum, i) => sum + (Number(i.quantity) || 0) * (Number(i.price) || 0), 0);
+    setForm({
+      ...form,
+      packages: nextPackages,
+      packageShowTotal: showTotal,
+      items,
+      installments: autoCalculateInstallments(total, 'package'),
+    });
   };
   const updatePackage = (key, field, value) => {
-    const next = pkgList(form).map((x) => (x.key === key ? { ...x, [field]: value } : x));
-    syncPackageItem(next, form.packagePick || 'month');
+    syncPackageItems(pkgList(form).map((x) => (x.key === key ? { ...x, [field]: value } : x)));
+  };
+  const togglePackage = (key) => {
+    syncPackageItems(pkgList(form).map((x) => (x.key === key ? { ...x, selected: !x.selected } : x)));
   };
 
   const handleTypeChange = (type) => {
     // แพ็กเกจ: ไม่ใช้ตารางอัตรา/พื้นที่ — กรอกราคา 3 แบบแล้วเลือกตัวที่แนะนำ
     if (type === 'package') {
       const pkgs = pkgList(form);
-      const pick = form.packagePick || 'month';
-      const picked = pkgs.find((x) => x.key === pick) || pkgs[0];
-      const newItems = [...form.items];
-      if (newItems[0]) {
-        newItems[0] = { ...newItems[0], description: `แพ็กเกจบริการ — ${picked.label}`, subDescription: picked.detail || '', unit: picked.unit, quantity: 1, price: Number(picked.price) || 0, autoCalculated: false, details: [] };
-      }
-      setForm({ ...form, propertyType: type, propertyArea: '', packages: pkgs, packagePick: pick, items: newItems, installments: autoCalculateInstallments(Number(picked.price) || 0, 'package') });
+      const chosen = pkgs.filter((pk) => pk.selected && Number(pk.price) > 0);
+      const base = chosen.length ? chosen : pkgs.filter((pk) => Number(pk.price) > 0);
+      const keep = (form.items || []).slice(1).filter((it) => !String(it.description || '').startsWith('แพ็กเกจบริการ'));
+      const pkgItems = base.map((pk) => ({
+        description: `แพ็กเกจบริการ — ${pk.label}`, subDescription: pk.detail || '', details: [],
+        quantity: 1, unit: pk.unit, price: Number(pk.price) || 0, autoCalculated: false,
+      }));
+      const items = pkgItems.length ? [...pkgItems, ...keep] : (form.items || []);
+      const total = items.reduce((sum, i) => sum + (Number(i.quantity) || 0) * (Number(i.price) || 0), 0);
+      setForm({
+        ...form, propertyType: type, propertyArea: '', packages: pkgs,
+        packageShowTotal: form.packageShowTotal !== false,
+        items, installments: autoCalculateInstallments(total, 'package'),
+      });
       return;
     }
     // งานออกแบบ: ไม่ใช้ตารางอัตรา/พื้นที่ตรวจ ราคาค่าออกแบบกรอกเอง (1 งาน)
@@ -3146,37 +3169,44 @@ export default function QuotationSystem() {
                   </td>
                 </tr>
               )}
-              <tr className="bg-stone-100 font-bold">
-                <td colSpan="4" className="border border-stone-800 px-3 py-2 text-center">{dl('รวม / Total', 'Total')}</td>
-                <td className="border border-stone-800 px-3 py-2 text-right">{subtotal.toLocaleString('th-TH')}</td>
-              </tr>
-              <tr>
-                <td colSpan="5" className="border border-stone-800 px-3 py-2 text-right italic">
-                  ({en ? numberToEnglishWords(subtotal) : numberToThaiWords(subtotal)})
-                </td>
-              </tr>
+              {!(form.propertyType === 'package' && form.packageShowTotal === false) && (
+                <>
+                  <tr className="bg-stone-100 font-bold">
+                    <td colSpan="4" className="border border-stone-800 px-3 py-2 text-center">{dl('รวม / Total', 'Total')}</td>
+                    <td className="border border-stone-800 px-3 py-2 text-right">{subtotal.toLocaleString('th-TH')}</td>
+                  </tr>
+                  <tr>
+                    <td colSpan="5" className="border border-stone-800 px-3 py-2 text-right italic">
+                      ({en ? numberToEnglishWords(subtotal) : numberToThaiWords(subtotal)})
+                    </td>
+                  </tr>
+                </>
+              )}
             </tbody>
           </table>
 
           {form.propertyType === 'package' && pkgList(form).some((pk) => Number(pk.price) > 0) && (
             <div className="border border-stone-800 border-t-0 p-4">
               <p className="font-bold text-center mb-1">{dl('ตัวเลือกแพ็กเกจบริการ — เลือกได้ตามความเหมาะสม', 'Service packages — choose the option that suits you')}</p>
-              <p className="text-center text-stone-600 text-xs mb-3">{dl('กรุณาเลือก 1 แบบ แล้วแจ้งกลับผู้ให้บริการ', 'Please select one option and inform us')}</p>
+              <p className="text-center text-stone-600 text-xs mb-3">{dl('เลือกได้มากกว่า 1 แบบ แล้วแจ้งกลับผู้ให้บริการ', 'You may choose more than one option and inform us')}</p>
               <div className="grid grid-cols-3 gap-3">
-                {pkgList(form).filter((pk) => Number(pk.price) > 0).map((pk) => {
-                  const picked = (form.packagePick || 'month') === pk.key;
-                  return (
-                    <div key={pk.key} className={`border p-3 text-center ${picked ? 'border-stone-800 border-2 bg-stone-50' : 'border-stone-400'}`}>
-                      <p className="font-bold">{en ? PKG_EN[pk.key] : pk.label}</p>
-                      <p className="text-xl font-bold mt-1">{Number(pk.price).toLocaleString('th-TH')}</p>
-                      <p className="text-xs text-stone-600">{dl('บาท /', 'THB /')} {en ? (PKG_UNIT_EN[pk.unit] || pk.unit) : pk.unit}</p>
-                      {pk.detail && <p className="text-xs text-stone-700 mt-2">{tv(pk.detail)}</p>}
-                      {picked && <p className="text-xs font-semibold mt-2">★ {dl('แนะนำ', 'Recommended')}</p>}
-                      <div className="mt-2 pt-2 border-t border-stone-300 text-xs text-stone-500">☐ {dl('เลือกแบบนี้', 'Select this')}</div>
+                {pkgOffered(form).map((pk) => (
+                  <div key={pk.key} className={`border p-3 text-center ${pk.selected ? 'border-stone-800 border-2 bg-stone-50' : 'border-stone-400'}`}>
+                    <p className="font-bold">{en ? PKG_EN[pk.key] : pk.label}</p>
+                    <p className="text-xl font-bold mt-1">{Number(pk.price).toLocaleString('th-TH')}</p>
+                    <p className="text-xs text-stone-600">{dl('บาท /', 'THB /')} {en ? (PKG_UNIT_EN[pk.unit] || pk.unit) : pk.unit}</p>
+                    {pk.detail && <p className="text-xs text-stone-700 mt-2">{tv(pk.detail)}</p>}
+                    <div className="mt-2 pt-2 border-t border-stone-300 text-xs font-semibold">
+                      {pk.selected ? `☑ ${dl('เลือกแบบนี้', 'Selected')}` : <span className="font-normal text-stone-500">☐ {dl('เลือกแบบนี้', 'Select this')}</span>}
                     </div>
-                  );
-                })}
+                  </div>
+                ))}
               </div>
+              {pkgChosen(form).length > 1 && form.packageShowTotal !== false && (
+                <p className="text-center text-xs text-stone-600 mt-3">
+                  {dl('เลือกไว้', 'Selected')} {pkgChosen(form).length} {dl('แบบ · รวมเป็นเงิน', 'options · total')} {pkgChosen(form).reduce((sum, pk) => sum + (Number(pk.price) || 0), 0).toLocaleString('th-TH')} {dl('บาท', 'THB')}
+                </p>
+              )}
             </div>
           )}
 
@@ -3986,20 +4016,28 @@ export default function QuotationSystem() {
             {form.propertyType === 'package' ? (
             <div>
               <label className="block text-sm font-medium text-stone-700 mb-1">{bi('ราคาแต่ละแบบ (บาท)', 'Price per option (THB)')}</label>
-              <p className="text-xs text-stone-400 mb-2">{bi('กรอกเฉพาะแบบที่ต้องการเสนอ · แบบที่เว้นว่างจะไม่ขึ้นในใบเสนอราคา · ติ๊ก "แนะนำ" = ใช้เป็นยอดรวมของใบ', 'Fill only the options you offer · blank ones are hidden · "Recommended" becomes the quotation total')}</p>
+              <p className="text-xs text-stone-400 mb-2">{bi('กรอกเฉพาะแบบที่ต้องการเสนอ · แบบที่เว้นว่างจะไม่ขึ้นในใบ · ติ๊กเลือกได้มากกว่า 1 แบบ (แบบที่ติ๊กจะเข้าไปเป็นรายการในใบ)', 'Fill only what you offer · blanks are hidden · tick more than one if needed')}</p>
               <div className="space-y-2">
                 {pkgList(form).map((pk) => (
-                  <div key={pk.key} className={`border rounded-lg p-2 ${form.packagePick === pk.key ? 'border-emerald-600 bg-emerald-50' : 'border-stone-300'}`}>
+                  <div key={pk.key} className={`border rounded-lg p-2 ${pk.selected ? 'border-emerald-600 bg-emerald-50' : 'border-stone-300'}`}>
                     <div className="flex items-center gap-2">
-                      <span className="font-semibold text-stone-800 w-24 flex-shrink-0">{pk.label}</span>
+                      <label className="flex items-center gap-2 w-28 flex-shrink-0 cursor-pointer">
+                        <input type="checkbox" checked={!!pk.selected} onChange={() => togglePackage(pk.key)} className="w-4 h-4 accent-emerald-700" />
+                        <span className="font-semibold text-stone-800">{pk.label}</span>
+                      </label>
                       <input type="number" value={pk.price} onChange={(e) => updatePackage(pk.key, 'price', e.target.value)} placeholder={bi('ราคา', 'Price')} className="w-28 px-2 py-1.5 border border-stone-300 rounded" />
                       <span className="text-sm text-stone-500">{bi('บาท/', 'THB/')}{pk.unit}</span>
-                      <button type="button" onClick={() => syncPackageItem(pkgList(form), pk.key)} className={`ml-auto px-2.5 py-1 rounded text-xs font-semibold ${form.packagePick === pk.key ? 'bg-emerald-700 text-white' : 'bg-white border border-stone-300 text-stone-600'}`}>{form.packagePick === pk.key ? `✓ ${bi('แนะนำ', 'Recommended')}` : bi('ตั้งเป็นแนะนำ', 'Recommend')}</button>
+                      {pk.selected && Number(pk.price) > 0 && <span className="ml-auto text-xs font-semibold text-emerald-700">{bi('เลือกไว้', 'Selected')}</span>}
                     </div>
                     <input type="text" value={pk.detail} onChange={(e) => updatePackage(pk.key, 'detail', e.target.value)} placeholder={bi('รายละเอียดสั้นๆ เช่น ตรวจ 1 ครั้ง + รายงาน PDF', 'Short detail, e.g. 1 visit + PDF report')} className="w-full mt-2 px-2 py-1.5 border border-stone-300 rounded text-sm" />
                   </div>
                 ))}
               </div>
+              <label className="flex items-center gap-2 mt-3 cursor-pointer">
+                <input type="checkbox" checked={form.packageShowTotal !== false} onChange={(e) => syncPackageItems(pkgList(form), e.target.checked)} className="w-4 h-4 accent-emerald-700" />
+                <span className="text-sm text-stone-700">{bi('แสดงยอดรวมในใบเสนอราคา', 'Show total on the quotation')}</span>
+              </label>
+              <p className="text-xs text-stone-400 mt-1">{bi('ปิดไว้ = ใบจะโชว์ราคาแต่ละแบบอย่างเดียว ไม่รวมยอด (เหมาะกับให้ลูกค้าเลือกเอง)', 'Off = show each option price only, no combined total')}</p>
             </div>
             ) : form.propertyType === 'design' ? (
             <div>
